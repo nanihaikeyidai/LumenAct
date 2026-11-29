@@ -1,5 +1,106 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>流明直播间</title><style>
-*{box-sizing:border-box}body{margin:0;background:#101722;color:#eef2fc;font:16px system-ui}main{max-width:1000px;margin:auto;padding:20px}h1{font-size:24px}.stage{position:relative;aspect-ratio:16/9;background:#28313f;border-radius:12px;overflow:hidden}canvas{width:100%;height:100%;display:block}form{display:flex;gap:10px;margin:14px 0}input,button{padding:12px;border:0;border-radius:8px;font:inherit}input{flex:1;min-width:0}button{cursor:pointer}#status{color:#bdccde}small{display:block;line-height:1.6}</style>
+﻿<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>卡米拉的直播间 · 本地彩排</title>
+<style>
+:root{
+  --bg:#0c1018;--panel:#151c28;--line:#2a3548;--text:#eef2fc;--muted:#8fa0b8;
+  --accent:#7aa2ff;--warm:#f3c389;--ok:#7dcea0;--warn:#e6b450;--bad:#e07a7a;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+body{display:flex;flex-direction:column;min-height:100%}
+header{display:flex;align-items:center;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{margin:0;font-size:18px;font-weight:650}
+.badges{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
+.badge{padding:4px 10px;border-radius:999px;background:#1d2636;color:var(--muted);font-size:12px}
+.badge.on{background:#1b3a2c;color:var(--ok)}
+.badge.off{background:#3a2a1b;color:var(--warn)}
+.badge.mode{background:#243357;color:#c9d7ff;font-weight:650}
+.layout{flex:1;display:grid;grid-template-columns:minmax(0,1.7fr) minmax(280px,380px);gap:16px;padding:16px 20px 20px;min-height:0}
+@media (max-width:900px){.layout{grid-template-columns:1fr}}
+.stage-col{display:flex;flex-direction:column;gap:10px;min-width:0}
+.stage{position:relative;aspect-ratio:16/9;background:#120c18;border-radius:12px;overflow:hidden;box-shadow:0 12px 40px #0008}
+.stage .layer,.stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.stage canvas{z-index:2}
+.stage .bg{z-index:1;object-fit:cover}
+.stage .fg{z-index:3;object-fit:cover}
+#start-gate{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;background:#0b0f18b3;cursor:pointer;border:0;color:#fff;font:inherit}
+#start-gate span{padding:14px 22px;border-radius:999px;background:#3b6dff;box-shadow:0 8px 24px #1d3fbf80}
+#start-gate[hidden]{display:none}
+.meta{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.meta strong{color:var(--warm);font-weight:650}
+#caption{min-height:2.2em;margin:0;padding:8px 4px;color:#f4f7ff}
+.chat-col{display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.chat-col h2{margin:0;padding:12px 14px;border-bottom:1px solid var(--line);font-size:14px;font-weight:650}
+#chat{flex:1;overflow:auto;padding:10px 14px;display:flex;flex-direction:column;gap:8px;min-height:220px}
+.msg{font-size:13px;line-height:1.45;word-break:break-word}
+.msg .who{margin-right:6px;font-weight:650}
+.msg.audience .who{color:#8ec8ff}
+.msg.host .who{color:var(--warm)}
+.msg.system{color:var(--muted)}
+.composer{border-top:1px solid var(--line);padding:12px 14px 14px;background:#101722}
+.composer label{display:block;margin-bottom:6px;color:var(--muted);font-size:12px}
+.composer .row{display:flex;gap:8px}
+.composer input,.composer button{padding:10px 12px;border:0;border-radius:8px;font:inherit}
+.composer input{flex:1;min-width:0;background:#0c121c;color:var(--text);outline:1px solid var(--line)}
+.composer input:focus{outline-color:var(--accent)}
+.composer button{background:#3b6dff;color:#fff;cursor:pointer;white-space:nowrap}
+.composer button:disabled{opacity:.55;cursor:default}
+#status-detail{margin:0;padding:0 4px;color:var(--muted);font-size:12px}
+
+.stage-titles{position:absolute;left:18px;top:14px;z-index:5;pointer-events:none;color:#fff;text-shadow:0 2px 12px rgba(0,0,0,.7);letter-spacing:.04em}
+.stage-titles .brand{font-size:12px;letter-spacing:.2em;opacity:.86;margin-bottom:8px}
+.stage-titles .line{font-size:22px;font-weight:700;line-height:1.35}
+.stage-titles .hint{margin-top:8px;font-size:16px;font-weight:700;color:#ffe7a8}
+html.demo-record header,html.demo-record .chat-col,html.demo-record .meta,html.demo-record #caption,html.demo-record #status-detail{display:none}
+html.demo-record body{display:block;background:#120c18}
+html.demo-record .layout{display:block;padding:0;height:100vh}
+html.demo-record .stage-col{height:100vh}
+html.demo-record .stage{width:1280px;height:720px;aspect-ratio:auto;border-radius:0;box-shadow:none}
+</style>
 <script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
-<main><h1>流明直播间</h1><div class="stage"><canvas></canvas></div><form><input aria-label="直播台词" required maxlength="500" value="（挥手，微笑）大家好，欢迎来到今天的直播。"><button disabled id="play">播报</button><button type="button" id="stop">停止</button></form><small>可在句首写（挥手，微笑）、（点头）、（讲解，挑眉）、（摇头）或（眨眼）。连续提交会依次播报。</small><p id="status" role="status">正在加载角色…</p></main><script type="module" src="./live.js"></script></html>
+<header>
+  <h1>卡米拉的直播间 · 本地彩排</h1>
+  <div class="badges">
+    <span class="badge mode" id="mode-badge">等待</span>
+    <span class="badge off" id="tts-badge">语音检测中</span>
+    <span class="badge off" id="llm-badge">回复检测中</span>
+  </div>
+</header>
+<div class="layout">
+  <div class="stage-col">
+    <div class="stage" id="stage">
+      <div class="stage-titles" id="stage-titles">
+        <div class="brand">卡米拉的直播间</div>
+        <div class="line">Unity TA技术</div>
+        <div class="line">AI技术教学</div>
+        <div class="hint">可以问问题</div>
+      </div>
+      <img class="layer bg" alt="" src="../assets/live-scene/starry-study/bg-starry-final.png">
+      <canvas></canvas>
+      <button type="button" id="start-gate"><span>点击开始彩排</span></button>
+    </div>
+    <p id="caption">角色加载后，点击画面开始。没有弹幕时卡米拉会自己找 Unity TA 或 AI 技术来讲，也可以直接问她问题。</p>
+    <div class="meta">
+      <div>当前课题：<strong id="lesson-title">准备中</strong></div>
+      <div>下一节：<span id="next-title">—</span></div>
+    </div>
+    <p id="status-detail"></p>
+  </div>
+  <aside class="chat-col">
+    <h2>弹幕区（你是观众）</h2>
+    <div id="chat" role="log" aria-live="polite"></div>
+    <form class="composer" id="danmaku-form">
+      <label for="danmaku">以观众身份发送弹幕</label>
+      <div class="row">
+        <input id="danmaku" maxlength="200" placeholder="试试：跳个舞、闭眼、低头、往左边走、睡觉" autocomplete="off">
+        <button type="submit" id="send">发送</button>
+      </div>
+    </form>
+  </aside>
+</div>
+<script type="module" src="./live.js?v=grounded-4"></script>
+</html>
+
