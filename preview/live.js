@@ -129,13 +129,14 @@ const meshes = [];
 const avatarPivot = new THREE.Group();
 scene.add(avatarPivot);
 const bones = new Map();
+window.__lumenBones = bones;
 let hastPreview;
 const targets = {};
 let ctx, analyser, samples, source, active, last = 0, start = 0;
 let jaw = 0, smile = 0, brow = 0;
 let running = false, busy = false, fallbackMouth = false;
 const seenChat = new Set();
-const actionDurations = {baton: 2.25, spin: 2.65, yawn: 2.6, jump: 0.9, dance: 2.5, bow: 1.7, walk_left: 2.0, walk_right: 2.0, close_eyes: 1.8, sleep: 2.8, wave: 1.8, shake: 1.6, nod: 1.4};
+const actionDurations = {baton: 2.25, spin: 2.65, yawn: 2.6, jump: 1.2, dance: 2.5, bow: 1.7, walk_left: 2.2, walk_right: 2.2, close_eyes: 1.8, sleep: 2.8, wave: 1.8, shake: 1.6, nod: 1.4};
 let gestureStart = 0;
 let walkX = 0;
 const demoMode = new URLSearchParams(location.search).has("demo");
@@ -217,10 +218,240 @@ function pose(name, axis, angle, dt) {
   bone.rotation[axis] = bone.userData.rest[axis] + targets[id];
 }
 
+
+const _qParent = new THREE.Quaternion();
+const _qPivot = new THREE.Quaternion();
+const _qRestW = new THREE.Quaternion();
+const _qFlex = new THREE.Quaternion();
+const _qSide = new THREE.Quaternion();
+const _qNewW = new THREE.Quaternion();
+const _vFlex = new THREE.Vector3();
+const _vSide = new THREE.Vector3();
+const _vFoot = new THREE.Vector3();
+const _vScale = new THREE.Vector3();
+const motion = {
+  squat: 0, thighL: 0, thighR: 0, kneeL: 0, kneeR: 0, ankleL: 0, ankleR: 0,
+  sideL: 0, sideR: 0, walkFace: 0, walkPhase: 0, walkDir: 0, planted: "", plantX: 0, walkOrigin: null, walkPhase0: 0,
+};
+window.__lumenMotion = motion;
+
+function charFlexAxis() {
+  return _vFlex.set(1, 0, 0).applyQuaternion(avatarPivot.getWorldQuaternion(_qPivot));
+}
+function charSideAxis() {
+  return _vSide.set(0, 0, 1).applyQuaternion(avatarPivot.getWorldQuaternion(_qPivot));
+}
+function applyLegPose(name, flex, side) {
+  const bone = bones.get(name);
+  if (!bone || !bone.userData.restQuat) return;
+  if (bone.parent) bone.parent.getWorldQuaternion(_qParent);
+  else _qParent.identity();
+  _qRestW.copy(_qParent).multiply(bone.userData.restQuat);
+  _qFlex.setFromAxisAngle(charFlexAxis(), flex);
+  _qSide.setFromAxisAngle(charSideAxis(), side || 0);
+  _qNewW.copy(_qSide).multiply(_qFlex).multiply(_qRestW);
+  bone.quaternion.copy(_qParent.invert().multiply(_qNewW));
+}
+function footWorld(name) {
+  const bone = bones.get(name);
+  if (!bone) return _vFoot.set(0, 0, 0);
+  bone.updateWorldMatrix(true, false);
+  return bone.getWorldPosition(_vFoot);
+}
+function dampMotion(key, target, lambda, dt) {
+  motion[key] = THREE.MathUtils.damp(motion[key] || 0, target, lambda, dt);
+}
+
+// +flex rotates a downward leg so the foot travels up and back in character space.
+function applyLegsAndRoot({squat, thighL, thighR, kneeL, kneeR, ankleL, ankleR, sideL, sideR, hop, plant, lockFoot}, dt) {
+  const rate = 20;
+  dampMotion("squat", squat || 0, rate, dt);
+  dampMotion("thighL", thighL || 0, rate, dt);
+  dampMotion("thighR", thighR || 0, rate, dt);
+  dampMotion("kneeL", kneeL || 0, rate, dt);
+  dampMotion("kneeR", kneeR || 0, rate, dt);
+  dampMotion("ankleL", ankleL || 0, rate, dt);
+  dampMotion("ankleR", ankleR || 0, rate, dt);
+  dampMotion("sideL", sideL || 0, rate, dt);
+  dampMotion("sideR", sideR || 0, rate, dt);
+  const sq = motion.squat;
+  applyLegPose("L_Thigh", motion.thighL + sq * 0.55, motion.sideL);
+  applyLegPose("R_Thigh", motion.thighR + sq * 0.55, motion.sideR);
+  applyLegPose("L_Calf", motion.kneeL + sq * 0.95, 0);
+  applyLegPose("R_Calf", motion.kneeR + sq * 0.95, 0);
+  applyLegPose("L_Foot", motion.ankleL - sq * 0.28, 0);
+  applyLegPose("R_Foot", motion.ankleR - sq * 0.28, 0);
+
+  const hip = bones.get("Hip");
+  if (!hip || !hip.userData.restPos) {
+    window.__lumenHop = 0;
+    return;
+  }
+  const hipScale = hip.parent ? hip.parent.getWorldScale(_vScale).y || 1 : 1;
+  hip.position.copy(hip.userData.restPos);
+  hip.position.y = hip.userData.restPos.y + (hop || 0) / hipScale;
+  hip.updateWorldMatrix(true, true);
+  const lf = footWorld("L_Foot").clone();
+  const rf = footWorld("R_Foot").clone();
+  if (!hip.userData.restFootY) {
+    hip.userData.restFootY = {L: lf.y, R: rf.y};
+    hip.userData.restFootX = {L: lf.x, R: rf.x};
+  }
+  const restY = Math.min(hip.userData.restFootY.L, hip.userData.restFootY.R);
+  if (plant) {
+    const minY = Math.min(footWorld("L_Foot").y, footWorld("R_Foot").y);
+    hip.position.y += (restY - minY) / hipScale;
+    hip.updateWorldMatrix(true, true);
+  }
+  const lf2 = footWorld("L_Foot").clone();
+  const rf2 = footWorld("R_Foot").clone();
+  window.__lumenHop = Math.max(0, Math.min(lf2.y, rf2.y) - restY);
+
+  if (lockFoot && window.__lumenHop < 0.012) {
+    const stance = lf2.y <= rf2.y + 0.004 ? "L_Foot" : "R_Foot";
+    const x = stance === "L_Foot" ? lf2.x : rf2.x;
+    if (motion.planted !== stance) {
+      motion.planted = stance;
+      motion.plantX = x;
+    } else {
+      const dx = motion.plantX - x;
+      if (Math.abs(dx) < 0.1) {
+        walkX += dx;
+        avatarPivot.position.x = walkX;
+      }
+    }
+  } else {
+    motion.planted = "";
+  }
+}
+
+function jumpPose(t) {
+  const dur = actionDurations.jump;
+  const u = THREE.MathUtils.clamp(t / dur, 0, 1);
+  let squat = 0, hop = 0, tuck = 0, plant = true, armsBack = 0, armsUp = 0;
+  if (u < 0.20) {
+    const k = smoothStep(u / 0.20);
+    squat = 0.95 * k;
+    armsBack = 0.75 * k;
+  } else if (u < 0.30) {
+    const k = smoothStep((u - 0.20) / 0.10);
+    squat = 0.95 * (1 - k);
+    armsBack = 0.75 * (1 - k);
+    armsUp = 0.55 * k;
+    hop = 0.05 * k;
+    plant = k < 0.5;
+  } else if (u < 0.70) {
+    const air = (u - 0.30) / 0.40;
+    squat = 0.16;
+    tuck = 0.42 * Math.sin(Math.PI * air);
+    armsUp = 0.75 * Math.sin(Math.PI * Math.min(1, air * 1.05));
+    hop = Math.sin(Math.PI * air) * 0.13;
+    plant = false;
+  } else if (u < 0.88) {
+    const k = (u - 0.70) / 0.18;
+    hop = 0;
+    squat = 0.78 * Math.sin(Math.PI * k);
+    armsUp = 0.2 * (1 - k);
+    plant = true;
+  } else {
+    const k = smoothStep((u - 0.88) / 0.12);
+    squat = 0.18 * (1 - k);
+    plant = true;
+  }
+  return {
+    squat, hop, plant, lockFoot: false,
+    thighL: -tuck * 0.18, thighR: -tuck * 0.18,
+    kneeL: tuck, kneeR: tuck,
+    ankleL: tuck * 0.15, ankleR: tuck * 0.15,
+    sideL: 0, sideR: 0, armsBack, armsUp, armsL: 0, armsR: 0,
+  };
+}
+
+function walkPose(t, dt, dir, walking) {
+  const faceTarget = walking ? dir * 1.05 : 0;
+  motion.walkFace = THREE.MathUtils.damp(motion.walkFace, faceTarget, 6.5, dt);
+  const targetX = dir < 0 ? -0.26 : dir > 0 ? 0.26 : walkX;
+  const walkKey = walking ? dir : 0;
+  if (walkKey !== motion.walkDir) {
+    motion.walkDir = walkKey;
+    motion.walkOrigin = walkKey ? walkX : null;
+    motion.walkPhase = 0;
+    motion.walkPhase0 = 0;
+  }
+  const remaining = walking ? (targetX - walkX) * Math.sign(dir || 1) : 0;
+  const arriving = walking && remaining < 0.045;
+  const activeWalk = walking && remaining > 0.006;
+  if (activeWalk) motion.walkPhase += 0.70 * Math.PI * 2 * dt;
+  if (walking && dir) {
+    const steps = Math.max(0, (motion.walkPhase - motion.walkPhase0) / Math.PI);
+    const maxTravel = Math.abs(targetX - motion.walkOrigin);
+    walkX = motion.walkOrigin + dir * Math.min(maxTravel, steps * 0.12);
+    avatarPivot.position.x = walkX;
+  }
+  const fade = walking ? (arriving ? THREE.MathUtils.clamp(remaining / 0.045, 0, 1) : 1) : 0;
+  const ph = motion.walkPhase;
+  const amp = 0.40 * fade;
+  function leg(cycle) {
+    const s = Math.sin(cycle);
+    const swing = Math.max(0, s);
+    return {
+      thigh: -amp * s,
+      knee: 0.16 * fade + 0.78 * fade * Math.pow(swing, 1.05),
+      ankle: 0.12 * fade * (1 - 2 * swing),
+    };
+  }
+  const L = leg(ph);
+  const R = leg(ph + Math.PI);
+  const sway = 0.07 * fade * Math.sin(ph);
+  return {
+    squat: 0.07 * fade + 0.05 * fade * Math.abs(Math.sin(ph * 2)),
+    thighL: L.thigh, thighR: R.thigh, kneeL: L.knee, kneeR: R.knee,
+    ankleL: L.ankle, ankleR: R.ankle,
+    sideL: sway, sideR: -sway,
+    hop: 0, plant: true, lockFoot: false,
+    armsL: 0.24 * fade * Math.sin(ph + Math.PI),
+    armsR: 0.24 * fade * Math.sin(ph),
+    armsBack: 0, armsUp: 0,
+  };
+}
+
+function danceBounce(t) {
+  const pulse = Math.abs(Math.sin(t * 8));
+  const down = 1 - pulse;
+  return {
+    squat: 0.22 * down,
+    thighL: 0, thighR: 0,
+    kneeL: 0.12 * down, kneeR: 0.12 * down,
+    ankleL: 0, ankleR: 0, sideL: 0, sideR: 0,
+    hop: pulse * 0.04,
+    plant: pulse < 0.35,
+    lockFoot: false,
+    armsBack: 0, armsUp: 0.15 * pulse, armsL: 0, armsR: 0,
+  };
+}
+
+window.__lumenResetWalk = () => {
+  walkX = 0;
+  if (avatarPivot) avatarPivot.position.x = 0;
+  motion.walkOrigin = null;
+  motion.walkPhase = 0;
+  motion.walkPhase0 = 0;
+  motion.walkDir = 0;
+  motion.walkFace = 0;
+};
+window.__lumenSetGesture = (gesture, time, freeze) => {
+
+  active = {gesture, line: "", text: ""};
+  const now = ctx ? ctx.currentTime : performance.now() / 1000;
+  gestureStart = now - time;
+  start = gestureStart;
+  window.__lumenFreezeT = freeze ? time : null;
+};
+
 function animate(now) {
   const dt = Math.min(.1, (now - last) / 1000);
   last = now;
-  const t = (ctx ? ctx.currentTime : now / 1000) - gestureStart;
+  const t = window.__lumenFreezeT != null ? window.__lumenFreezeT : ((ctx ? ctx.currentTime : now / 1000) - gestureStart);
   const wave = active?.gesture === "wave";
   const nod = active?.gesture === "nod";
   const explain = active?.gesture === "explain";
@@ -233,10 +464,13 @@ function animate(now) {
   const yawn = active?.gesture === "yawn" ? smoothStep((t - .48) / .65) * (1 - smoothStep((t - 1.55) / .76)) : 0;
   const spin = active?.gesture === "spin" ? smoothStep((t - .17) / 2.2) : 0;
   const sweep = baton * Math.sin((t - .25) * 5.9);
-  const walkTarget = active?.gesture === "walk_left" ? -.2 : active?.gesture === "walk_right" ? .2 : walkX;
-  walkX = THREE.MathUtils.damp(walkX, walkTarget, 3.2, dt);
+  const walkingLeft = active?.gesture === "walk_left";
+  const walkingRight = active?.gesture === "walk_right";
+  const walking = walkingLeft || walkingRight;
+  const walkDir = walkingLeft ? -1 : walkingRight ? 1 : 0;
   avatarPivot.position.x = walkX;
-  avatarPivot.rotation.y = spin * Math.PI * 2 + (dance ? .22 * Math.sin(t * 5) : 0);
+  window.__lumenWalkX = walkX;
+  avatarPivot.rotation.y = spin * Math.PI * 2 + (dance ? .22 * Math.sin(t * 5) : 0) + motion.walkFace;
   let rms = 0;
   if (active && source && source.buffer && !fallbackMouth) {
     const elapsed = Math.max(0, (ctx ? ctx.currentTime : 0) - start);
@@ -273,26 +507,22 @@ function animate(now) {
     blinkPulse((now / 1000) % 3.83 - .45),
     active?.blink ? blinkPulse(t - .32) : 0,
   ));
-  pose("Head", "x", (nod ? .13 * Math.sin(4 * t) : 0) + .32 * bow + (sleep ? .22 : 0) - .14 * yawn, dt);
+  let body = {squat: 0, thighL: 0, thighR: 0, kneeL: 0, kneeR: 0, ankleL: 0, ankleR: 0, sideL: 0, sideR: 0, hop: 0, plant: true, lockFoot: false, armsBack: 0, armsUp: 0, armsL: 0, armsR: 0};
+  if (jump) body = jumpPose(t);
+  else if (walking) body = walkPose(t, dt, walkDir, true);
+  else if (dance) body = danceBounce(t);
+  else body = walkPose(t, dt, 0, false);
+
+  pose("Head", "x", (nod ? .13 * Math.sin(4 * t) : 0) + .32 * bow + (sleep ? .22 : 0) - .14 * yawn + body.squat * 0.08, dt);
   pose("Head", "y", active?.gesture === "shake" ? .20 * Math.sin(4.2 * t) : .035 * Math.sin(now / 1600), dt);
-  pose("Spine02", "x", .18 * bow + (sleep ? .08 : 0), dt);
-  pose("Spine02", "z", .017 * Math.sin(now / 1700) + (explain ? .045 : 0) + .07 * sweep + (dance ? .08 * Math.sin(t * 6) : 0), dt);
-  pose("R_Upperarm", "z", (wave ? .38 : explain ? .19 : dance ? .32 + .2 * Math.sin(t * 7) : 0) + .27 * baton + .23 * sweep, dt);
-  pose("R_Forearm", "x", (wave ? -.50 : explain ? -.27 : dance ? -.4 : 0) - .30 * baton + .17 * sweep, dt);
+  pose("Spine02", "x", .18 * bow + (sleep ? .08 : 0) + body.squat * 0.20 - body.armsUp * 0.06, dt);
+  pose("Spine02", "z", .017 * Math.sin(now / 1700) + (explain ? .045 : 0) + .07 * sweep + (dance ? .08 * Math.sin(t * 6) : 0) + (walking ? 0.06 * Math.sin(motion.walkPhase) : 0), dt);
+  pose("R_Upperarm", "z", (wave ? .38 : explain ? .19 : dance ? .32 + .2 * Math.sin(t * 7) : 0) + .27 * baton + .23 * sweep - body.armsBack * 0.22 + body.armsUp * 0.34 + body.armsR, dt);
+  pose("R_Forearm", "x", (wave ? -.50 : explain ? -.27 : dance ? -.4 : 0) - .30 * baton + .17 * sweep - body.armsBack * 0.18 - body.armsUp * 0.12, dt);
   pose("R_Hand", "z", (wave ? .28 * Math.sin(6 * t) : dance ? .25 * Math.sin(t * 8) : 0) + .29 * sweep, dt);
-  pose("L_Upperarm", "z", dance ? -(.28 + .18 * Math.sin(t * 7 + 1)) : 0, dt);
-  const hip = bones.get("Hip");
-  if (hip && hip.userData.restPos) {
-    // Hip position is in the armature's local space (Armature scale 0.01), so convert
-    // the world-space hop heights (metres) to local units or the jump is invisible.
-    const hipScale = hip.parent ? hip.parent.getWorldScale(new THREE.Vector3()).y || 1 : 1;
-    const hop = jump && t >= 0 && t < 0.85 ? Math.sin((t / 0.85) * Math.PI) * 0.12 : 0;
-    const danceHop = dance ? Math.abs(Math.sin(t * 8)) * 0.04 : 0;
-    hip.position.y = hip.userData.restPos.y + (hop + danceHop) / hipScale;
-    window.__lumenHop = hop + danceHop;
-  } else {
-    window.__lumenHop = 0;
-  }
+  pose("L_Upperarm", "z", (dance ? -(.28 + .18 * Math.sin(t * 7 + 1)) : 0) + body.armsBack * 0.22 - body.armsUp * 0.34 + body.armsL, dt);
+  pose("L_Forearm", "x", body.armsBack * 0.15 + body.armsUp * -0.10, dt);
+  applyLegsAndRoot(body, dt);
   if (ground.visible) updateContactShadow(window.__lumenHop || 0);
   const w = canvas.clientWidth, h = canvas.clientHeight;
   if (renderer.domElement.width !== Math.floor(w * renderer.getPixelRatio()) ||
@@ -776,6 +1006,7 @@ try {
     if (o.isBone) {
       bones.set(o.name, o);
       o.userData.rest = o.rotation.clone();
+      o.userData.restQuat = o.quaternion.clone();
       o.userData.restPos = o.position.clone();
     }
     if (o.isMesh) {
